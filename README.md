@@ -4,6 +4,8 @@ Releases Docker Compose services behind Traefik without downtime, on one server.
 next to the old one, waits until it is healthy, takes the old one out of Traefik and only then stops it.
 If anything goes wrong, what ran before keeps running.
 
+![A release with a long request and a background job](demo/graceful.gif)
+
 One Python file, no dependencies. Needs Python 3.9+, Docker Compose v2 and, for services with web traffic,
 Traefik with its Docker provider.
 
@@ -125,6 +127,21 @@ A service with the same hash in both images is not restarted. It keeps running t
 reporting the older version. The hash has to cover everything that matters: code, dependencies and the base image.
 Without the label, images are compared by ID. A version passed through `environment` counts as a changed
 configuration and restarts the service anyway.
+
+### Long requests and background jobs
+
+No failed requests does not mean no lost work. The old container gets `SIGTERM` once Traefik has stopped using it.
+What it is still doing then depends on two things that only you can provide:
+
+- the application finishes its requests and jobs on `SIGTERM` before it exits;
+- `stop_grace_period` is longer than the longest of them. Docker kills whatever is left after that.
+
+This is the same release with an application that exits at once. Short requests are fine, but the long one and the
+job are lost:
+
+![The same release with an app that ignores its unfinished work](demo/hasty.gif)
+
+Jobs that may take longer belong in a queue that hands them out again if the worker dies.
 
 ## Commands
 
