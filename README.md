@@ -136,7 +136,7 @@ configuration and restarts the service anyway.
 | `status` | show what runs; exit code 1 if it is not what was released |
 | `check` | validate the configuration |
 
-**Images are pinned.** A tag is resolved once, to a registry digest (`docker ps` shows both) or, with `--no-pull`, to a local image ID. A
+**Images are pinned.** A tag is resolved once, to a registry digest (`docker ps` still shows the tag) or, with `--no-pull`, to a local image ID. A
 rollback gets the same image even if the tag has moved. A pruned image is pulled again by its digest; one that
 exists only on the host cannot be, so do not prune those.
 
