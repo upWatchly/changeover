@@ -62,15 +62,15 @@ class Rules(unittest.TestCase):
                 self.assertEqual((tool.repository(ref), tool.tag_of(ref)), (repository, tag))
 
     def test_what_cannot_run_twice(self):
-        rollout = tool.Changeover(tool.Terminal())
+        changeover = tool.Changeover(tool.Terminal())
         for extra, message in (({"container_name": "x"}, "container_name"), ({"network_mode": "host"}, "network"),
                                ({"ports": [{"target": 80, "published": "80"}]}, "port")):
             config = {"services": {"web": extra}}
             with self.subTest(message):
                 with self.assertRaisesRegex(tool.Failure, message):
-                    rollout.check_config(config, {"web": {"mode": "rolling"}})
-                rollout.check_config(config, {"web": {"mode": "recreate"}})
-        rollout.check_config({"services": {"web": {"ports": [{"target": 80}]}}}, {"web": {"mode": "rolling"}})
+                    changeover.check_config(config, {"web": {"mode": "rolling"}})
+                changeover.check_config(config, {"web": {"mode": "recreate"}})
+        changeover.check_config({"services": {"web": {"ports": [{"target": 80}]}}}, {"web": {"mode": "rolling"}})
 
     def test_replicas(self):
         self.assertEqual(tool.replicas({}, 0), 1)

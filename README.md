@@ -9,7 +9,7 @@ Traefik with its Docker provider.
 
 Compared with [docker-rollout](https://github.com/wowu/docker-rollout), which inspired it, this tool also:
 
-- waits until the old container has really left Traefik, instead of a fixed pause;
+- checks that the old container has turned unhealthy, and only then gives Traefik time to drop it;
 - puts the old container back if the new one dies during the switch;
 - releases several services in order, as one step: all of them or none;
 - skips services whose code and configuration have not changed;
