@@ -1,0 +1,851 @@
+#!/usr/bin/env python3
+"""Release Docker Compose services without downtime, with recovery and rollback."""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import copy
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+__version__ = "0.1.0"
+
+TAG = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}"
+SECOND = 10**9  # Docker reports durations in nanoseconds.
+DEFAULTS = {"proxy_delay": 30, "health_timeout": 180, "drain_file": "/tmp/draining"}
+GROUP_KEYS = {"version", "services", "before_deploy", "after_deploy"}
+SERVICE_KEYS = {"name", "mode", "before_start"}
+HOOK_KEYS = {"service", "command"}
+
+
+class Failure(Exception):
+    """A message for the person running the command."""
+
+
+ERRORS = (Failure, OSError, subprocess.CalledProcessError)
+
+
+class Terminal:
+    """Output that never fails: a dropped SSH session must not fail a release or its recovery."""
+
+    def __init__(self):
+        self.log_path = None
+
+    def start_log(self, path):
+        with contextlib.suppress(OSError):
+            path.replace(path.with_name(path.name + ".previous"))
+        self.log_path = path
+
+    def say(self, message, *, error=False, log=True):
+        if log and self.log_path:
+            with contextlib.suppress(OSError):
+                descriptor = os.open(self.log_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+                with os.fdopen(descriptor, "a") as stream:
+                    stream.write(message + "\n")
+        stream = sys.stderr if error else sys.stdout
+        try:
+            print(message, file=stream, flush=True)
+        except OSError:
+            # Nobody reads any more. Keep the exit code clean when Python flushes on the way out.
+            with contextlib.suppress(OSError, ValueError):
+                null = os.open(os.devnull, os.O_WRONLY)
+                os.dup2(null, stream.fileno())
+                os.close(null)
+
+
+def write_json(path, payload):
+    """Replace the file in one step, so that a crash leaves either the old or the new one."""
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            json.dump(payload, stream, indent=1)
+            stream.flush()
+            os.fsync(stream.fileno())
+            temporary.replace(path)
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                temporary.unlink()
+
+
+def repository(ref):
+    """ghcr.io/me/app:1.2 -> ghcr.io/me/app, in the short form Docker uses for Docker Hub."""
+    name = ref.split("@")[0]
+    if ":" in name.rsplit("/", 1)[-1]:
+        name = name.rsplit(":", 1)[0]
+    for prefix in ("docker.io/", "library/"):
+        if name.startswith(prefix):
+            name = name[len(prefix):]
+    return name
+
+
+def tag_of(ref):
+    last = ref.split("@")[0].rsplit("/", 1)[-1]
+    return last.split(":", 1)[1] if ":" in last and not ref.startswith("sha256:") else None
+
+
+def labels_of(service):
+    # Compose prints $ as $$.
+    return {key: str(value).replace("$$", "$") for key, value in (service.get("labels") or {}).items()}
+
+
+def traefik(labels):
+    return {key: value for key, value in labels.items() if key.startswith("traefik.")}
+
+
+def config_hash(service):
+    """Everything about a service except its image, which is compared on its own."""
+    rest = {key: value for key, value in service.items() if key not in ("image", "build", "pull_policy")}
+    return hashlib.sha256(json.dumps(rest, sort_keys=True).encode()).hexdigest()
+
+
+def replicas(service, running):
+    """The configured number, or as many as there are now."""
+    configured = service.get("scale", (service.get("deploy") or {}).get("replicas"))
+    return max(running, 1) if configured is None else configured
+
+
+def same_release(one, other):
+    return (one["services"].keys() == other["services"].keys()
+            and all(one["images"][name]["id"] == other["images"][name]["id"]
+                    and config_hash(one["config"]["services"][name]) == config_hash(other["config"]["services"][name])
+                    for name in one["services"]))
+
+
+def reject_unknown(where, given, known):
+    if not isinstance(given, dict):
+        raise Failure(f"{where} must be a mapping")
+    unknown = sorted(set(given) - set(known))
+    if unknown:
+        raise Failure(f"{where}: unknown {', '.join(unknown)}. Known: {', '.join(sorted(known))}")
+
+
+def read_hooks(where, hooks):
+    if not isinstance(hooks, list):
+        raise Failure(f"{where} must be a list")
+    result = []
+    for hook in hooks:
+        hook = {"service": hook} if isinstance(hook, str) else hook
+        reject_unknown(where, hook, HOOK_KEYS)
+        if not hook.get("service"):
+            raise Failure(f"{where}: every entry needs a service")
+        command = hook.get("command") or []
+        # The value went through Compose, which prints $ as $$.
+        command = [str(part).replace("$$", "$")
+                   for part in (shlex.split(command) if isinstance(command, str) else command)]
+        result.append({"service": hook["service"], "command": command})
+    return result
+
+
+def read_settings(config):
+    """The x-rollout section with every default filled in."""
+    section = config.get("x-rollout")
+    if not section:
+        raise Failure("The Compose file has no x-rollout section")
+    reject_unknown("x-rollout", section, {"groups", *DEFAULTS})
+    settings = {key: section.get(key, value) for key, value in DEFAULTS.items()}
+    for key in ("proxy_delay", "health_timeout"):
+        if type(settings[key]) is not int or settings[key] < 0:
+            raise Failure(f"x-rollout: {key} must be a whole number of seconds")
+    if not re.fullmatch(r"/[A-Za-z0-9_./-]+", str(settings["drain_file"])):
+        raise Failure("x-rollout: drain_file must be an absolute path")
+    settings["groups"] = {}
+    if not section.get("groups"):
+        raise Failure("x-rollout has no groups")
+    reject_unknown("x-rollout.groups", section["groups"], section["groups"])
+    owners = {}
+    for name, group in section["groups"].items():
+        where = f"x-rollout group {name}"
+        reject_unknown(where, group, GROUP_KEYS)
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(group.get("version", ""))):
+            raise Failure(f"{where}: version must name the variable that holds the image tag")
+        if not isinstance(group.get("services"), list) or not group["services"]:
+            raise Failure(f"{where}: services must be a list")
+        services = {}
+        for entry in group["services"]:
+            entry = {"name": entry} if isinstance(entry, str) else entry
+            reject_unknown(f"{where}: service", entry, SERVICE_KEYS)
+            service = entry.get("name")
+            if service not in config["services"]:
+                raise Failure(f"{where}: the Compose file has no service {service}")
+            if service in owners:
+                raise Failure(f"{service} is listed twice, in {owners[service]} and {name}")
+            if entry.get("mode", "rolling") not in ("rolling", "recreate"):
+                raise Failure(f"{service}: mode must be rolling or recreate")
+            owners[service] = name
+            services[service] = {"mode": entry.get("mode", "rolling"),
+                                 "before_start": str(entry.get("before_start") or "").replace("$$", "$")}
+        hooks = {key: read_hooks(f"{where}: {key}", group.get(key) or [])
+                 for key in ("before_deploy", "after_deploy")}
+        for hook in hooks["before_deploy"] + hooks["after_deploy"]:
+            if hook["service"] not in config["services"]:
+                raise Failure(f"{where}: the Compose file has no service {hook['service']}")
+        settings["groups"][name] = {"version": group["version"], "services": services, **hooks}
+    return settings
+
+
+class Rollout:
+    def __init__(self, terminal, files=(), project=None, env_files=()):
+        self.terminal = terminal
+        self.say = terminal.say
+        self.files = [str(Path(name).resolve()) for name in files]
+        self.root = Path(self.files[0]).parent if self.files else Path.cwd()
+        self.project = project
+        self.env_files = [str(Path(name).resolve()) for name in env_files]
+        self.directory = self.root / ".rollout"
+        self.state_path = self.directory / "state.json"
+        self.pending_path = self.directory / "pending.json"
+        self.lock = None
+        self.interrupted = False
+        self.restoring = False
+        self.settings = None
+
+    # Running commands
+
+    def checkpoint(self):
+        """The only places where Ctrl-C and SIGTERM take effect, so that no Docker command is cut in half."""
+        if self.interrupted and not self.restoring:
+            raise Failure("Interrupted")
+
+    def interrupt(self, *_):
+        if not self.interrupted:
+            self.interrupted = True
+            self.say("Stopping after the current step", error=True)
+
+    def sleep(self, seconds=1):
+        self.checkpoint()
+        time.sleep(seconds)
+
+    def run(self, *args, capture=False, check=True, quiet=False, log=True, env=None):
+        """Children get a pipe, never our own output, and a session of their own, so that a lost terminal or
+        Ctrl-C does not reach them. They also hold the lock: a killed release is over once they are gone."""
+        self.checkpoint()
+        options = {"cwd": str(self.root), "env": {**os.environ, **(env or {})}, "stdin": subprocess.DEVNULL,
+                   "stdout": subprocess.PIPE, "universal_newlines": True, "errors": "replace",
+                   "start_new_session": True, "pass_fds": (self.lock,) if self.lock is not None else ()}
+        if capture:
+            result = subprocess.run(args, check=False, stderr=subprocess.PIPE, **options)
+            if not quiet:
+                for line in result.stderr.splitlines():
+                    self.say(line, error=True, log=log)
+        else:
+            with subprocess.Popen(args, stderr=subprocess.STDOUT, **options) as process:
+                for line in process.stdout:
+                    self.say(line.rstrip("\n"), log=log)
+            result = subprocess.CompletedProcess(args, process.returncode)
+        if check:
+            result.check_returncode()
+        return result
+
+    def docker(self, *args, **options):
+        return self.run("docker", *args, **options)
+
+    def compose(self, release, *args):
+        """Run Compose on the exact configuration of a release."""
+        path = self.directory / "compose.json"
+        write_json(path, release["config"])
+        return self.docker("compose", "--project-directory", str(self.root), "-p", release["config"]["name"],
+                           "-f", str(path), "--profile", "*", *args)
+
+    # Configuration and images
+
+    def resolve(self, env=None):
+        """The Compose configuration with every variable filled in. It holds secrets: never print it."""
+        args = ["compose"]
+        for flag, values in (("-f", self.files), ("--env-file", self.env_files),
+                             ("-p", [self.project] if self.project else [])):
+            for value in values:
+                args += [flag, value]
+        # Errors of this command may quote secrets, so they stay out of the log.
+        result = self.docker(*args, "--profile", "*", "config", "--format", "json", capture=True, log=False,
+                             env=env)
+        config = json.loads(result.stdout)
+        self.settings = read_settings(config)
+        return config
+
+    def image_id(self, ref):
+        result = self.docker("image", "inspect", "--format", "{{.Id}}", ref, capture=True, check=False, quiet=True)
+        return result.stdout.strip() if result.returncode == 0 else None
+
+    def registry_ref(self, image, ref):
+        """The name@digest under which a registry knows the image, if it came from one."""
+        result = self.docker("image", "inspect", "--format", "{{json .RepoDigests}}", image, capture=True)
+        return next((digest for digest in json.loads(result.stdout) or []
+                     if repository(digest) == repository(ref)), None)
+
+    def pin(self, ref, *, pull):
+        """Tie a tag to the image it means right now."""
+        if pull:
+            self.docker("pull", "--quiet", ref)
+        image = self.image_id(ref)
+        if not image:
+            raise Failure(f"{ref} is not on this host")
+        # A locally built image has no registry to come back from, so its ID is all there is.
+        return {"ref": ref, "id": image, "pin": (pull and self.registry_ref(image, ref)) or image}
+
+    def ensure_images(self, release):
+        """Half way through a rollback is too late to find an image pruned."""
+        for image in release["images"].values():
+            if self.image_id(image["pin"]):
+                continue
+            if image["pin"].startswith("sha256:"):
+                raise Failure(f"The image of {image['ref']} was removed from this host and has no registry copy")
+            self.docker("pull", "--quiet", image["pin"])
+
+    def build_release(self, group, version, config, images):
+        settings = self.settings["groups"][group]
+        config = copy.deepcopy(config)
+        for name, image in images.items():
+            service = config["services"][name]
+            service["image"] = image["pin"]
+            service.pop("build", None)
+            service.pop("pull_policy", None)
+        return {"version": version, "images": images, "config": config, "services": settings["services"],
+                "options": {key: self.settings[key] for key in DEFAULTS},
+                "after_deploy": "pending" if settings["after_deploy"] else None}
+
+    def prepare(self, group, version, *, pull):
+        """Resolve, pull and pin the requested version."""
+        variable = self.settings["groups"][group]["version"]
+        config = self.resolve({variable: version})
+        settings = self.settings["groups"][group]
+        hooks = [hook["service"] for hook in settings["before_deploy"] + settings["after_deploy"]]
+        names = list(dict.fromkeys([*settings["services"], *hooks]))
+        refs = {name: config["services"][name].get("image") for name in names}
+        for name, ref in refs.items():
+            if not ref:
+                raise Failure(f"{name} has no image in the Compose file")
+        fixed = [name for name in settings["services"] if tag_of(refs[name]) != version]
+        if len(fixed) == len(settings["services"]):
+            raise Failure(f"No image of {group} uses ${{{variable}}} as its tag, so {version} would change nothing")
+        for name in fixed:
+            self.say(f"Note: the image of {name} is {refs[name]}, whatever version is released")
+        self.check_config(config, settings["services"])
+        pinned = {ref: self.pin(ref, pull=pull) for ref in dict.fromkeys(refs.values())}
+        release = self.build_release(group, version, config, {name: pinned[ref] for name, ref in refs.items()})
+        self.check_health(release)
+        return release
+
+    def adopt(self, group):
+        """Describe what runs before the first release, to have something to go back to."""
+        settings = self.settings["groups"][group]
+        images = {}
+        for name in settings["services"]:
+            found = self.containers(name)
+            if found:
+                ref, image = found[0]["image"], found[0]["id"]
+                images[name] = {"ref": ref, "id": image, "pin": self.registry_ref(image, ref) or image}
+        if not images:
+            return None
+        version = next((tag for tag in (tag_of(image["ref"]) for image in images.values()) if tag), "unknown")
+        config = self.resolve({settings["version"]: version})
+        return self.build_release(group, version, config, images)
+
+    def check_config(self, config, services):
+        for name, options in services.items():
+            service = config["services"][name]
+            if options["mode"] == "recreate":
+                continue
+            problem = None
+            if service.get("container_name"):
+                problem = "it has a container_name"
+            elif any(port.get("published") for port in service.get("ports") or []):
+                problem = "it publishes a port of the host"
+            elif service.get("network_mode") == "host":
+                problem = "it uses the network of the host"
+            if problem:
+                raise Failure(f"{name} cannot run two containers at once: {problem}. "
+                              "Remove that or set mode: recreate")
+
+    def check_health(self, release):
+        for name, options in release["services"].items():
+            if options["mode"] == "recreate" or name not in release["images"]:
+                continue
+            service = release["config"]["services"][name]
+            check = service.get("healthcheck") or {}
+            test = check.get("test")
+            if not test and not check.get("disable"):
+                result = self.docker("image", "inspect", "--format", "{{json .Config.Healthcheck}}",
+                                     release["images"][name]["id"], capture=True)
+                test = (json.loads(result.stdout) or {}).get("Test")
+            if check.get("disable") or not test or test[0] == "NONE":
+                raise Failure(f"{name} needs a healthcheck, or mode: recreate")
+            drain_file = release["options"]["drain_file"]
+            if traefik(labels_of(service)) and drain_file not in " ".join(test):
+                raise Failure(f"The healthcheck of {name} has to fail while {drain_file} exists: "
+                              "that is how Traefik learns to stop sending requests. See the README")
+
+    # Containers
+
+    def inspect(self, cid):
+        # Only these fields: the rest of an inspected container holds its secrets.
+        fields = ("Name", "Config.Image", "Image", "State", "RestartCount", "Config.Labels",
+                  "Config.Healthcheck", "Config.StopTimeout")
+        result = self.docker("container", "inspect", "--format",
+                             "\t".join("{{json .%s}}" % field for field in fields), cid, capture=True)
+        name, ref, image, state, restarts, labels, check, stop = map(json.loads, result.stdout.strip().split("\t"))
+        return {"cid": cid, "name": name.lstrip("/"), "image": ref, "id": image, "running": state["Running"],
+                "health": (state.get("Health") or {}).get("Status"),
+                "restarted": bool(restarts or state.get("Restarting")), "labels": traefik(labels or {}),
+                "healthcheck": check or {}, "stop_timeout": 10 if stop is None else stop}
+
+    def containers(self, service):
+        """Containers of a service, stopped ones included, one-off runs excluded."""
+        filters = []
+        for label in (f"project={self.project}", f"service={service}", "oneoff=False"):
+            filters += ["--filter", f"label=com.docker.compose.{label}"]
+        listing = self.docker("ps", "-a", "-q", "--no-trunc", *filters, capture=True)
+        return [self.inspect(cid) for cid in listing.stdout.split()]
+
+    @staticmethod
+    def serving(found):
+        return found["running"] and not found["restarted"] and found["health"] in ("healthy", None)
+
+    def wait_healthy(self, cid, timeout):
+        """Fail at once if a new container exits, restarts or turns unhealthy."""
+        deadline = time.monotonic() + timeout
+        while True:
+            state = self.inspect(cid)
+            problem = None
+            if not state["running"] or state["restarted"]:
+                problem = "exited"
+            elif state["health"] == "unhealthy":
+                problem = "is unhealthy"
+            elif self.serving(state):
+                return
+            elif time.monotonic() >= deadline:
+                problem = f"did not become healthy in {timeout} s"
+            if problem:
+                self.say(f"Last log lines of {state['name']}:", error=True)
+                self.docker("logs", "--tail", "30", cid, check=False)
+                raise Failure(f"The new container {state['name']} {problem}")
+            self.sleep()
+
+    def require_serving(self, cids):
+        """The new containers have to stay healthy while the old ones leave."""
+        for state in map(self.inspect, cids):
+            if not self.serving(state):
+                raise Failure(f"The new container {state['name']} failed while the old one was draining")
+
+    def drain(self, found, options, *, serving=()):
+        """Fail the healthchecks and wait until Traefik has dropped the containers."""
+        marked = []
+        for each in (self.inspect(each["cid"]) for each in found):
+            if not each["running"] or not each["labels"]:
+                continue
+            if options["drain_file"] not in " ".join(each["healthcheck"].get("Test") or []):
+                self.say(f"{each['name']} was started without drain support, so a few requests may fail "
+                         "when it stops. The next release will not have this problem", error=True)
+                continue
+            # One that is still starting is marked too, as it could turn healthy while Docker stops it.
+            # One that is not healthy may refuse, for instance while it restarts.
+            self.docker("exec", each["cid"], "touch", options["drain_file"], check=each["health"] == "healthy")
+            if self.inspect(each["cid"])["health"] == "healthy" or each["health"] == "healthy":
+                marked.append(each)
+        for each in marked:
+            check = each["healthcheck"]
+            interval, timeout = ((check.get(key) or 30 * SECOND) / SECOND for key in ("Interval", "Timeout"))
+            deadline = time.monotonic() + (interval + timeout) * (check.get("Retries") or 3) + 10
+            while self.inspect(each["cid"])["health"] == "healthy":
+                self.require_serving(serving)
+                if time.monotonic() >= deadline:
+                    raise Failure(f"{each['name']} stays healthy although {options['drain_file']} exists in it")
+                self.sleep()
+        if marked:
+            self.settle(options, serving)
+
+    def settle(self, options, serving):
+        for _ in range(options["proxy_delay"]):
+            self.sleep()
+            self.require_serving(serving)
+
+    def remove(self, found):
+        running = [each["cid"] for each in found if each["running"]]
+        if running:
+            self.docker("stop", *running, capture=True)  # Waits for the stop_grace_period of each.
+        if found:
+            self.docker("rm", *(each["cid"] for each in found), capture=True)
+
+    def revive(self, cid, options):
+        """Bring back a container that was drained or stopped."""
+        deadline = time.monotonic() + options["health_timeout"]
+        while True:
+            if not self.inspect(cid)["running"]:
+                self.docker("start", cid, capture=True, check=False)
+            self.docker("exec", cid, "rm", "-f", options["drain_file"], check=False, capture=True, quiet=True)
+            state = self.inspect(cid)
+            if state["running"] and state["health"] in ("healthy", None):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            self.sleep()
+
+    # Replacing services
+
+    def labels_match(self, release, name):
+        wanted = traefik(labels_of(release["config"]["services"][name]))
+        return all(found["labels"] == wanted for found in self.containers(name) if found["running"])
+
+    def stale(self, release, current, name):
+        """Whether a service is anything but the right number of healthy containers of this image and setup."""
+        service = release["config"]["services"][name]
+        found = self.containers(name)
+        return not (current and name in current["images"]
+                    and config_hash(service) == config_hash(current["config"]["services"][name])
+                    and len(found) == replicas(service, len(found))
+                    and all(self.serving(each) and each["id"] == release["images"][name]["id"] for each in found))
+
+    def recreate(self, release, name):
+        count = replicas(release["config"]["services"][name], len(self.containers(name)))
+        self.say(f"{name}: recreating")
+        self.compose(release, "up", "-d", "--no-deps", "--force-recreate", "--pull", "never", "--wait",
+                     "--wait-timeout", str(release["options"]["health_timeout"]), "--scale", f"{name}={count}", name)
+
+    def roll(self, release, name):
+        """Start new containers next to the old ones and retire the old ones once the new ones serve."""
+        options = release["options"]
+        service = release["config"]["services"][name]
+        found = self.containers(name)
+        self.remove([each for each in found if not each["running"]])  # Compose counts them when it scales.
+        old = [each for each in found if each["running"]]
+        known = {each["cid"] for each in old}
+        count = replicas(service, len(old))
+        self.say(f"{name}: starting {count} new")
+        self.compose(release, "up", "-d", "--no-deps", "--pull", "never", "--no-recreate",
+                     "--scale", f"{name}={len(old) + count}", name)
+        new = [each["cid"] for each in self.containers(name) if each["cid"] not in known]
+        if len(new) != count:
+            raise Failure(f"Compose started {len(new)} containers of {name} instead of {count}")
+        for cid in new:
+            self.wait_healthy(cid, options["health_timeout"])
+        if not old:
+            return
+        if traefik(labels_of(service)):
+            self.settle(options, new)
+            self.say(f"{name}: draining {len(old)} old")
+            self.drain(old, options, serving=new)
+        self.require_serving(new)
+        self.say(f"{name}: stopping {len(old)} old")
+        self.remove([self.inspect(cid) for cid in known])
+
+    def replace(self, release, name):
+        if release["services"][name]["mode"] == "recreate":
+            self.recreate(release, name)
+            return
+        if not self.labels_match(release, name):
+            # Traefik drops a router that two containers define differently, which takes both offline.
+            self.remove(self.containers(name))
+        self.roll(release, name)
+
+    def withdraw(self, found, options):
+        """Remove containers next to ones that stay. Traefik may already be sending them requests."""
+        # A few failed requests are better than containers left behind.
+        with contextlib.suppress(*ERRORS):
+            self.drain(found, options)
+        self.remove([self.inspect(each["cid"]) for each in found])
+
+    def keep(self, release, name, before):
+        """Go back to the containers from before the release, if all of them still exist and work."""
+        options = release["options"]
+        found = {each["cid"]: each for each in self.containers(name)}
+        if not before or not found.keys() >= set(before):
+            return False
+        if release["services"][name]["mode"] == "recreate":
+            # Compose renames containers it is about to replace. Do not reuse one it has touched.
+            return found.keys() == set(before) and all(map(self.serving, found.values()))
+        if not all([self.revive(cid, options) for cid in before]):
+            return False
+        # The old ones are healthy again, so Traefik takes them back while it drops the new ones.
+        self.withdraw([each for cid, each in found.items() if cid not in before], options)
+        return True
+
+    def restore(self, pending):
+        """Undo an unfinished release."""
+        self.restoring = True
+        source = pending["source"]
+        if source:
+            self.ensure_images(source)
+        for name in reversed(pending["plan"]):
+            self.say(f"{name}: restoring")
+            if not source or name not in source["images"]:
+                self.remove(self.containers(name))  # It did not exist before.
+            elif not self.keep(source, name, pending["before"][name]):
+                if source["services"][name]["mode"] == "recreate":
+                    self.remove(self.containers(name))
+                self.replace(source, name)
+        self.pending_path.unlink()
+        self.say("Restored what was running before the release")
+
+    # Commands
+
+    def read_state(self):
+        if not self.state_path.exists():
+            return {"serial": 0, "groups": {}}
+        return json.loads(self.state_path.read_text())
+
+    def require_idle(self):
+        if self.pending_path.exists():
+            raise Failure("The last release was interrupted. Run: compose-rollout recover")
+
+    def pick_group(self, name):
+        groups = self.settings["groups"]
+        if name is None and len(groups) == 1:
+            return next(iter(groups))
+        if name not in groups:
+            raise Failure(f"Choose a group with --group: {', '.join(groups)}")
+        return name
+
+    def load(self):
+        config = self.resolve()
+        self.project = config["name"]
+
+    def activate(self, state, group, target, source, plan, history, *, hooks=(), env=None):
+        """Replace the services in `plan`. Afterwards either all of it is done or none of it."""
+        pending = {"group": group, "serial": state["serial"] + 1, "source": source, "plan": plan,
+                   "before": {name: [each["cid"] for each in self.containers(name) if each["running"]]
+                              for name in plan}}
+        write_json(self.pending_path, pending)
+        try:
+            for name in plan:
+                if name in hooks:
+                    self.run("sh", "-c", hooks[name], env=env)
+                self.replace(target, name)
+            state["groups"][group] = history
+            state["serial"] += 1
+            write_json(self.state_path, state)
+        except ERRORS as error:
+            self.say(describe(error), error=True)
+            self.say("The release failed. Restoring what was running before", error=True)
+            try:
+                self.restore(pending)
+            except ERRORS as second:
+                raise Failure(f"{describe(second)}\nCould not restore everything. "
+                              "Fix the cause and run: compose-rollout recover") from second
+            raise Failure("The release was undone") from error
+        self.pending_path.unlink()
+
+    def run_hooks(self, release, hooks):
+        for hook in hooks:
+            self.say(f"Running {hook['service']} {' '.join(hook['command'])}".rstrip())
+            self.compose(release, "run", "--rm", "--no-deps", "-T", "--pull", "never",
+                         hook["service"], *hook["command"])
+
+    def deploy(self, version, group=None, *, pull=True, everything=False, recreate=False):
+        self.require_idle()
+        if not re.fullmatch(TAG, version):
+            raise Failure(f"{version} is not an image tag")
+        self.load()
+        group = self.pick_group(group)
+        state = self.read_state()
+        history = state["groups"].get(group, {})
+        current = history.get("current")
+        source = current or self.adopt(group)
+        if source:
+            self.ensure_images(source)
+        target = self.prepare(group, version, pull=pull)
+        settings = self.settings["groups"][group]
+        plan = [name for name in settings["services"] if everything or self.stale(target, current, name)]
+        if not recreate:
+            self.check_labels(target, plan)
+        repeated = current is not None and same_release(target, current)
+        if repeated:
+            target["after_deploy"] = current["after_deploy"]
+        else:
+            self.run_hooks(target, settings["before_deploy"])
+        self.say(f"Replacing: {', '.join(plan) or 'nothing, everything is up to date'}")
+        history = {"current": target, "previous": history.get("previous") if repeated else source}
+        hooks = {name: options["before_start"] for name, options in settings["services"].items()
+                 if options["before_start"]}
+        self.activate(state, group, target, source, plan, history, hooks=hooks,
+                      env={settings["version"]: version})
+        if target["after_deploy"] in ("pending", "started"):
+            self.finish(state, target, settings["after_deploy"])
+        self.say(f"{group} runs {version}")
+
+    def finish(self, state, target, hooks):
+        """The step after a release. It may change data so that the previous version no longer works."""
+        target["after_deploy"] = "started"
+        write_json(self.state_path, state)
+        try:
+            self.run_hooks(target, hooks)
+        except ERRORS as error:
+            raise Failure(f"{describe(error)}\nThe new version is running, but its after_deploy step failed. "
+                          "Deploy the same version again to repeat the step") from error
+        target["after_deploy"] = "done"
+        write_json(self.state_path, state)
+
+    def check_labels(self, target, plan):
+        for name in plan:
+            if target["services"][name]["mode"] == "rolling" and not self.labels_match(target, name):
+                raise Failure(f"The Traefik labels of {name} have changed, and Traefik drops a router that two "
+                              "containers define differently. Repeat with --recreate to stop the old "
+                              "container first: a few seconds of downtime")
+
+    def rollback(self, group=None, *, force=False, recreate=False):
+        self.require_idle()
+        self.load()
+        group = self.pick_group(group)
+        state = self.read_state()
+        history = state["groups"].get(group, {})
+        source, target = history.get("current"), history.get("previous")
+        if not target:
+            raise Failure(f"{group} has no previous release")
+        missing = [name for name in target["services"] if name not in target["images"]]
+        if missing or target["services"].keys() != source["services"].keys():
+            raise Failure("The previous release has other services. Deploy the version you need instead")
+        if source["after_deploy"] in ("started", "done") and not force:
+            raise Failure(f"The after_deploy step of {source['version']} has run, so {target['version']} may not "
+                          "work with the present data. Repeat with --force if you know that it does")
+        self.ensure_images(source)
+        self.ensure_images(target)
+        plan = [name for name in reversed(list(target["services"])) if self.stale(target, source, name)]
+        if not recreate:
+            self.check_labels(target, plan)
+        self.say(f"Going back to {target['version']}. Replacing: {', '.join(plan) or 'nothing'}")
+        self.activate(state, group, target, source, plan, {"current": target, "previous": source})
+        self.say(f"{group} runs {target['version']}")
+
+    def recover(self):
+        if not self.pending_path.exists():
+            self.say("Nothing to recover")
+            return
+        self.load()
+        pending = json.loads(self.pending_path.read_text())
+        if self.read_state()["serial"] >= pending["serial"]:
+            self.pending_path.unlink()
+            self.say("The release had finished")
+            return
+        # Docker finishes a stop even when whoever asked is gone, and does not say that one is under way.
+        stopping = [each["stop_timeout"] for name in pending["plan"] for each in self.containers(name)
+                    if each["running"]]
+        if stopping:
+            wait = max(stopping) + 5
+            self.say(f"Waiting {wait} s for containers that may be stopping")
+            time.sleep(wait)
+        self.restore(pending)
+
+    def status(self):
+        self.load()
+        state = self.read_state()
+        healthy = True
+        for group, settings in self.settings["groups"].items():
+            current = state["groups"].get(group, {}).get("current")
+            self.say(f"{group}: {current['version'] if current else 'not released yet'}")
+            for name in settings["services"]:
+                found = self.containers(name)
+                notes = [each["health"] or "running" if each["running"] else "stopped" for each in found]
+                fine = bool(found) and all(map(self.serving, found))
+                if current and name in current["images"] and any(
+                        each["id"] != current["images"][name]["id"] for each in found):
+                    notes.append("not the released image")
+                    fine = False
+                healthy = healthy and fine
+                self.say(f"  {name}: {', '.join(notes) or 'no container'}")
+            if current and current["after_deploy"] in ("pending", "started"):
+                self.say("  after_deploy has not finished")
+                healthy = False
+        self.require_idle()
+        if not healthy:
+            raise Failure("Not everything runs as released")
+
+    def check(self):
+        config = self.resolve()
+        for name, group in self.settings["groups"].items():
+            self.check_config(config, group["services"])
+            images = {}
+            for service in group["services"]:
+                ref = config["services"][service].get("image")
+                if not ref:
+                    raise Failure(f"{service} has no image in the Compose file")
+                image = self.image_id(ref)
+                if image:
+                    images[service] = {"ref": ref, "id": image, "pin": image}
+                elif group["services"][service]["mode"] == "rolling":
+                    self.say(f"{service}: {ref} is not on this host, so its healthcheck was not checked")
+            self.check_health(self.build_release(name, "check", config, images))
+        self.say("The configuration is valid")
+
+    @contextlib.contextmanager
+    def locked(self):
+        """A lock that disappears together with the process and its children."""
+        self.directory.mkdir(mode=0o700, exist_ok=True)
+        self.lock = os.open(self.directory / "lock", os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            try:
+                fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Failure("Another release is running") from None
+            self.terminal.start_log(self.directory / "last.log")
+            yield
+        finally:
+            os.close(self.lock)
+            self.lock = None
+
+
+def describe(error):
+    if isinstance(error, subprocess.CalledProcessError):
+        # The arguments may be long but hold no secrets: those are only ever in files.
+        return f"Failed with code {error.returncode}: {' '.join(map(str, error.cmd))}"
+    return str(error)
+
+
+def parse_arguments(arguments=None):
+    parser = argparse.ArgumentParser(prog="compose-rollout", description=__doc__)
+    parser.add_argument("--version", action="version", version=__version__)
+    parser.add_argument("-f", "--file", action="append", default=[], help="Compose file, may be repeated")
+    parser.add_argument("-p", "--project-name", help="Compose project name")
+    parser.add_argument("--env-file", action="append", default=[], help="environment file for Compose")
+    commands = parser.add_subparsers(dest="command", required=True)
+    deploy = commands.add_parser("deploy", help="release a version")
+    deploy.add_argument("tag", metavar="VERSION")
+    deploy.add_argument("--no-pull", action="store_true", help="use images that are already on this host")
+    deploy.add_argument("--all", action="store_true", help="replace every service, changed or not")
+    rollback = commands.add_parser("rollback", help="go back to the previous release")
+    rollback.add_argument("--force", action="store_true", help="even if after_deploy has run")
+    for command in (deploy, rollback):
+        command.add_argument("-g", "--group", help="needed if there is more than one")
+        command.add_argument("--recreate", action="store_true",
+                             help="allow changed Traefik labels: stop the old container first")
+    commands.add_parser("recover", help="undo a release that was interrupted")
+    commands.add_parser("status", help="show what runs; fails if it is not what was released")
+    commands.add_parser("check", help="check the configuration")
+    return parser.parse_args(arguments)
+
+
+def main():
+    options = parse_arguments()
+    terminal = Terminal()
+    rollout = Rollout(terminal, options.file, options.project_name, options.env_file)
+    # A lost SSH session must not stop a release half way.
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        if options.command in ("status", "check"):
+            getattr(rollout, options.command)()
+            return
+        for number in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(number, rollout.interrupt)
+        with rollout.locked():
+            if options.command == "deploy":
+                rollout.deploy(options.tag, options.group, pull=not options.no_pull, everything=options.all,
+                               recreate=options.recreate)
+            elif options.command == "rollback":
+                rollout.rollback(options.group, force=options.force, recreate=options.recreate)
+            else:
+                rollout.recover()
+    except ERRORS as error:
+        terminal.say(describe(error), error=True)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
