@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Record a real release as a GIF of four terminals. Needs Docker, ffmpeg and Pillow.
 
-    demo/record.py graceful demo/graceful.gif
-    demo/record.py hasty demo/hasty.gif       # an app that exits at once on SIGTERM
+    demo/record.py record graceful    # runs a release and writes graceful.json
+    demo/record.py record hasty       # the same with an app that exits at once on SIGTERM
+    demo/record.py draw               # turns both into GIFs, and into one video
 
 Everything shown happened, at the moment shown: output of the programs, states of the container, and the access log
 of Traefik. Only the wording of the last two panes, the drawing and the speed are ours.
 """
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -19,8 +21,9 @@ from PIL import Image, ImageDraw, ImageFont
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tests"))
 import rehearse  # noqa: E402
 
+HERE = Path(__file__).resolve().parent
 SPEED, FPS = 3, 6
-WIDTH, HEIGHT, GAP, BAR, LINE = 1280, 600, 12, 30, 21
+WIDTH, HEIGHT, GAP, BAR, LINE = 1280, 620, 12, 42, 21
 FONT = next(path for path in ("/System/Library/Fonts/Menlo.ttc",
                               "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf") if Path(path).exists())
 BACK, PANE, TITLE, TEXT, DIM = "#101010", "#1b1b1b", "#2a2a2a", "#e6e6e6", "#8f8f8f"
@@ -139,36 +142,87 @@ def perform(project, version):
     return begin, [deploy, short, long, old]
 
 
-def draw(panes, begin, target):
-    font, bold = ImageFont.truetype(FONT, 15), ImageFont.truetype(FONT, 15, index=1 if FONT.endswith("ttc") else 0)
-    end = max(at for pane in panes for at, _, _ in pane.lines) - begin
+def outcome(panes):
+    """The rows of the summary, read from the recorded lines."""
+    deploy, short, long, old = (" / ".join(line[1] for line in pane["lines"]) for pane in panes)
+    failed = short.rsplit("failed ", 1)[1].split()[0]
+    code = long.split("HTTP ", 1)[1].split()[0]
+    return [("Deployment", *(("succeeded", GREEN) if "exit code 0" in deploy else ("failed", RED))),
+            ("Failed short requests", failed, GREEN if failed == "0" else RED),
+            (f"{SLOW} s request", f"HTTP {code}", GREEN if code == "200" else RED),
+            ("Background job", *(("finished", GREEN) if "job: finished" in old else ("killed", RED)))]
+
+
+def font(size, bold=False):
+    return ImageFont.truetype(FONT, size, index=1 if bold and FONT.endswith("ttc") else 0)
+
+
+HEADINGS = {"graceful": ("App finishes its work on SIGTERM", GREEN), "hasty": ("App exits at once on SIGTERM", RED)}
+
+
+def scene(kind, recording):
+    """The frames of one release, and its summary at the end."""
+    panes, end = recording["panes"], max(line[0] for pane in recording["panes"] for line in pane["lines"])
+    heading, color = HEADINGS[kind]
     width, height = (WIDTH - 3 * GAP) // 2, (HEIGHT - BAR - 3 * GAP) // 2
+    image = None
+    for number in range(int(end / SPEED * FPS) + 2):
+        now = min(number / FPS * SPEED, end)
+        image = Image.new("RGB", (WIDTH, HEIGHT), BACK)
+        pen = ImageDraw.Draw(image)
+        pen.text((GAP, 13), heading, font=font(22, True), fill=color)
+        pen.text((WIDTH - GAP, 18), f"{now:.0f} s, played {SPEED} times faster", font=font(15), fill=DIM, anchor="ra")
+        for index, pane in enumerate(panes):
+            x, y = GAP + (index % 2) * (width + GAP), BAR + GAP + (index // 2) * (height + GAP)
+            pen.rectangle((x, y, x + width, y + height), fill=PANE)
+            pen.rectangle((x, y, x + width, y + 26), fill=TITLE)
+            pen.text((x + 10, y + 4), pane["title"], font=font(15, True), fill=TEXT)
+            shown = [line for line in pane["lines"] if line[0] <= now + 1e-6]
+            for row, (at, text, shade) in enumerate(shown[-((height - 40) // LINE):]):
+                top = y + 34 + row * LINE
+                pen.text((x + 10, top), f"{at:4.0f}s", font=font(15), fill=DIM)
+                pen.text((x + 62, top), text[:62], font=font(15), fill=shade)
+        yield image
+    for _ in range(FPS):
+        yield image
+    yield from table([kind], {kind: recording}, seconds=5)
+
+
+def table(kinds, recordings, seconds):
+    image = Image.new("RGB", (WIDTH, HEIGHT), BACK)
+    pen = ImageDraw.Draw(image)
+    columns = [440, 840] if len(kinds) == 2 else [640]
+    left = 60 if len(kinds) == 2 else 240
+    if len(kinds) == 1:
+        heading, color = HEADINGS[kinds[0]]
+        pen.text((left, 110), heading, font=font(30, True), fill=color)
+    for column, kind in zip(columns, kinds):
+        if len(kinds) == 2:
+            for row, words in enumerate(({"graceful": ("App finishes", "its work"), "hasty": ("App exits", "at once")})[kind]):
+                pen.text((column, 80 + row * 34), words, font=font(26, True), fill=HEADINGS[kind][1])
+        for row, (name, value, color) in enumerate(outcome(recordings[kind]["panes"])):
+            top = 200 + row * 72
+            if column == columns[0]:
+                pen.line((left, top - 18, WIDTH - left, top - 18), fill=TITLE, width=2)
+                pen.text((left, top), name, font=font(26), fill=TEXT)
+            pen.text((column, top), value, font=font(26, True), fill=color)
+    for _ in range(int(seconds * FPS)):
+        yield image
+
+
+def encode(images, target):
     with tempfile.TemporaryDirectory() as frames:
-        total = int(end / SPEED * FPS) + 1
-        for number in range(total + 4 * FPS):  # The end stays for four seconds.
-            now = min(number / FPS * SPEED, end)
-            image = Image.new("RGB", (WIDTH, HEIGHT), BACK)
-            pen = ImageDraw.Draw(image)
-            pen.text((GAP, 9), f"{now:4.0f} s", font=bold, fill=TEXT)
-            pen.text((GAP + 70, 9), f"real release, played {SPEED} times faster", font=font, fill=DIM)
-            for index, pane in enumerate(panes):
-                x, y = GAP + (index % 2) * (width + GAP), BAR + GAP + (index // 2) * (height + GAP)
-                pen.rectangle((x, y, x + width, y + height), fill=PANE)
-                pen.rectangle((x, y, x + width, y + 26), fill=TITLE)
-                pen.text((x + 10, y + 4), pane.title, font=bold, fill=TEXT)
-                shown = [line for line in pane.lines if line[0] - begin <= now + 1e-6]
-                for row, (at, text, color) in enumerate(shown[-((height - 40) // LINE):]):
-                    top = y + 34 + row * LINE
-                    pen.text((x + 10, top), f"{at - begin:4.0f}s", font=font, fill=DIM)
-                    pen.text((x + 62, top), text[:62], font=font, fill=color)
+        for number, image in enumerate(images):
             image.save(f"{frames}/{number:05}.png")
-        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-framerate", str(FPS), "-i", f"{frames}/%05d.png",
-                        "-vf", "split[a][b];[a]palettegen=max_colors=48[p];[b][p]paletteuse=dither=none", target],
-                       check=True)
+        source = ["ffmpeg", "-loglevel", "error", "-y", "-framerate", str(FPS), "-i", f"{frames}/%05d.png"]
+        if target.suffix == ".mp4":
+            options = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", "30", "-crf", "18", "-movflags", "+faststart"]
+        else:
+            options = ["-vf", "split[a][b];[a]palettegen=max_colors=48[p];[b][p]paletteuse=dither=none"]
+        subprocess.run([*source, *options, str(target)], check=True)
 
 
-def main():
-    kind, target = sys.argv[1:]
+def record(kind):
     version = {"graceful": "1", "hasty": "hasty"}[kind]
     project = rehearse.Project(f"demo-{kind}")
     try:
@@ -178,12 +232,21 @@ def main():
     finally:
         project.close()
         rehearse.tear_down()
-    for pane in panes:
-        print(f"== {pane.title}")
-        lines = pane.lines if len(pane.lines) < 25 else pane.lines[-3:]
-        for at, text, _ in lines:
-            print(f"{at - begin:5.1f} {text}")
-    draw(panes, begin, target)
+    panes = [{"title": pane.title, "lines": [[round(at - begin, 2), text, color] for at, text, color in pane.lines]}
+             for pane in panes]
+    (HERE / f"{kind}.json").write_text(json.dumps({"panes": panes}, indent=1) + "\n")
+
+
+def main():
+    if sys.argv[1] == "record":
+        record(sys.argv[2])
+        return
+    recordings = {kind: json.loads((HERE / f"{kind}.json").read_text()) for kind in HEADINGS}
+    for kind, recording in recordings.items():
+        encode(scene(kind, recording), HERE / f"{kind}.gif")
+    for suffix in ("gif", "mp4"):
+        both = [image for kind in HEADINGS for image in scene(kind, recordings[kind])]
+        encode([*both, *table(list(HEADINGS), recordings, seconds=8)], HERE / f"both.{suffix}")
 
 
 if __name__ == "__main__":

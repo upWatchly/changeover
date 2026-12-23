@@ -1,0 +1,274 @@
+{
+ "panes": [
+  {
+   "title": "deploy",
+   "lines": [
+    [
+     2.0,
+     "$ changeover deploy 2 --no-pull",
+     "#e6e6e6"
+    ],
+    [
+     2.25,
+     "Replacing: web",
+     "#e6e6e6"
+    ],
+    [
+     2.37,
+     "web: starting 1 new",
+     "#e6e6e6"
+    ],
+    [
+     18.18,
+     "web: draining 1 old",
+     "#e6e6e6"
+    ],
+    [
+     30.74,
+     "web: stopping 1 old",
+     "#e6e6e6"
+    ],
+    [
+     31.01,
+     "app runs 2",
+     "#e6e6e6"
+    ],
+    [
+     31.02,
+     "exit code 0",
+     "#6cc26c"
+    ]
+   ]
+  },
+  {
+   "title": "short requests, 4 clients",
+   "lines": [
+    [
+     1.0,
+     "+48  total 48    failed 0   answered by old",
+     "#e6e6e6"
+    ],
+    [
+     2.01,
+     "+44  total 92    failed 0   answered by old",
+     "#e6e6e6"
+    ],
+    [
+     3.01,
+     "+48  total 140   failed 0   answered by old",
+     "#e6e6e6"
+    ],
+    [
+     4.01,
+     "+48  total 188   failed 0   answered by old",
+     "#e6e6e6"
+    ],
+    [
+     5.02,
+     "+44  total 232   failed 0   answered by old",
+     "#e6e6e6"
+    ],
+    [
+     6.02,
+     "+48  total 280   failed 0   answered by old",
+     "#e6e6e6"
+    ],
+    [
+     7.02,
+     "+47  total 327   failed 0   answered by old",
+     "#e6e6e6"
+    ],
+    [
+     8.03,
+     "+48  total 375   failed 0   answered by old",
+     "#e6e6e6"
+    ],
+    [
+     9.03,
+     "+47  total 422   failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     10.04,
+     "+46  total 468   failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     11.04,
+     "+47  total 515   failed 0   answered by old",
+     "#e6e6e6"
+    ],
+    [
+     12.04,
+     "+44  total 559   failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     13.04,
+     "+48  total 607   failed 0   answered by old",
+     "#e6e6e6"
+    ],
+    [
+     14.05,
+     "+48  total 655   failed 0   answered by old",
+     "#e6e6e6"
+    ],
+    [
+     15.05,
+     "+44  total 699   failed 0   answered by old",
+     "#e6e6e6"
+    ],
+    [
+     16.06,
+     "+48  total 747   failed 0   answered by old",
+     "#e6e6e6"
+    ],
+    [
+     17.06,
+     "+48  total 795   failed 0   answered by old",
+     "#e6e6e6"
+    ],
+    [
+     18.06,
+     "+46  total 841   failed 0   answered by old",
+     "#e6e6e6"
+    ],
+    [
+     19.06,
+     "+45  total 886   failed 0   answered by old",
+     "#e6e6e6"
+    ],
+    [
+     20.06,
+     "+45  total 931   failed 0   answered by old",
+     "#e6e6e6"
+    ],
+    [
+     21.07,
+     "+48  total 979   failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     22.07,
+     "+47  total 1026  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     23.07,
+     "+48  total 1074  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     24.07,
+     "+48  total 1122  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     25.08,
+     "+45  total 1167  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     26.08,
+     "+47  total 1214  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     27.08,
+     "+48  total 1262  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     28.08,
+     "+48  total 1310  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     29.09,
+     "+45  total 1355  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     30.09,
+     "+47  total 1402  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     31.09,
+     "+48  total 1450  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     32.1,
+     "+47  total 1497  failed 0   answered by new",
+     "#e6e6e6"
+    ]
+   ]
+  },
+  {
+   "title": "one request that takes 45 s",
+   "lines": [
+    [
+     0.0,
+     "$ curl http://app.test/slow/45",
+     "#e6e6e6"
+    ],
+    [
+     30.78,
+     "HTTP 502 after 30.8 s",
+     "#ff6b60"
+    ]
+   ]
+  },
+  {
+   "title": "old container and its background job",
+   "lines": [
+    [
+     0.02,
+     "container: running healthy",
+     "#e6e6e6"
+    ],
+    [
+     12.56,
+     "$ curl http://app.test/job/30",
+     "#8f8f8f"
+    ],
+    [
+     12.78,
+     "job: started",
+     "#e6e6e6"
+    ],
+    [
+     20.06,
+     "container: running unhealthy",
+     "#f0b040"
+    ],
+    [
+     20.2,
+     "Traefik: last request sent here",
+     "#f0b040"
+    ],
+    [
+     30.78,
+     "Docker: SIGTERM",
+     "#f0b040"
+    ],
+    [
+     30.99,
+     "container: exited unhealthy",
+     "#f0b040"
+    ],
+    [
+     31.09,
+     "job: never finished",
+     "#ff6b60"
+    ],
+    [
+     31.21,
+     "container: removed",
+     "#e6e6e6"
+    ]
+   ]
+  }
+ ]
+}

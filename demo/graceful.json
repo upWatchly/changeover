@@ -1,0 +1,354 @@
+{
+ "panes": [
+  {
+   "title": "deploy",
+   "lines": [
+    [
+     2.0,
+     "$ changeover deploy 2 --no-pull",
+     "#e6e6e6"
+    ],
+    [
+     2.34,
+     "Replacing: web",
+     "#e6e6e6"
+    ],
+    [
+     2.47,
+     "web: starting 1 new",
+     "#e6e6e6"
+    ],
+    [
+     18.3,
+     "web: draining 1 old",
+     "#e6e6e6"
+    ],
+    [
+     30.84,
+     "web: stopping 1 old",
+     "#e6e6e6"
+    ],
+    [
+     45.32,
+     "app runs 2",
+     "#e6e6e6"
+    ],
+    [
+     45.33,
+     "exit code 0",
+     "#6cc26c"
+    ]
+   ]
+  },
+  {
+   "title": "short requests, 4 clients",
+   "lines": [
+    [
+     1.0,
+     "+47  total 47    failed 0   answered by old",
+     "#e6e6e6"
+    ],
+    [
+     2.01,
+     "+46  total 93    failed 0   answered by old",
+     "#e6e6e6"
+    ],
+    [
+     3.01,
+     "+47  total 140   failed 0   answered by old",
+     "#e6e6e6"
+    ],
+    [
+     4.01,
+     "+47  total 187   failed 0   answered by old",
+     "#e6e6e6"
+    ],
+    [
+     5.01,
+     "+45  total 232   failed 0   answered by old",
+     "#e6e6e6"
+    ],
+    [
+     6.01,
+     "+48  total 280   failed 0   answered by old",
+     "#e6e6e6"
+    ],
+    [
+     7.01,
+     "+48  total 328   failed 0   answered by old",
+     "#e6e6e6"
+    ],
+    [
+     8.01,
+     "+44  total 372   failed 0   answered by old",
+     "#e6e6e6"
+    ],
+    [
+     9.01,
+     "+48  total 420   failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     10.01,
+     "+47  total 467   failed 0   answered by old",
+     "#e6e6e6"
+    ],
+    [
+     11.01,
+     "+45  total 512   failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     12.01,
+     "+47  total 559   failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     13.02,
+     "+45  total 604   failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     14.02,
+     "+48  total 652   failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     15.02,
+     "+47  total 699   failed 0   answered by old",
+     "#e6e6e6"
+    ],
+    [
+     16.03,
+     "+45  total 744   failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     17.03,
+     "+48  total 792   failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     18.03,
+     "+46  total 838   failed 0   answered by old",
+     "#e6e6e6"
+    ],
+    [
+     19.03,
+     "+44  total 882   failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     20.03,
+     "+48  total 930   failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     21.03,
+     "+44  total 974   failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     22.03,
+     "+48  total 1022  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     23.03,
+     "+48  total 1070  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     24.04,
+     "+48  total 1118  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     25.04,
+     "+44  total 1162  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     26.04,
+     "+48  total 1210  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     27.05,
+     "+48  total 1258  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     28.05,
+     "+48  total 1306  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     29.05,
+     "+47  total 1353  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     30.05,
+     "+46  total 1399  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     31.06,
+     "+47  total 1446  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     32.06,
+     "+47  total 1493  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     33.06,
+     "+48  total 1541  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     34.07,
+     "+48  total 1589  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     35.07,
+     "+48  total 1637  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     36.07,
+     "+45  total 1682  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     37.08,
+     "+47  total 1729  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     38.08,
+     "+48  total 1777  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     39.08,
+     "+44  total 1821  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     40.09,
+     "+48  total 1869  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     41.09,
+     "+48  total 1917  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     42.09,
+     "+40  total 1957  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     43.09,
+     "+48  total 2005  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     44.09,
+     "+44  total 2049  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     45.09,
+     "+44  total 2093  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     46.09,
+     "+44  total 2137  failed 0   answered by new",
+     "#e6e6e6"
+    ],
+    [
+     47.09,
+     "+48  total 2185  failed 0   answered by new",
+     "#e6e6e6"
+    ]
+   ]
+  },
+  {
+   "title": "one request that takes 45 s",
+   "lines": [
+    [
+     0.0,
+     "$ curl http://app.test/slow/45",
+     "#e6e6e6"
+    ],
+    [
+     45.02,
+     "HTTP 200 after 45.0 s",
+     "#6cc26c"
+    ],
+    [
+     45.02,
+     "answered by version 1 (old)",
+     "#6cc26c"
+    ]
+   ]
+  },
+  {
+   "title": "old container and its background job",
+   "lines": [
+    [
+     0.02,
+     "container: running healthy",
+     "#e6e6e6"
+    ],
+    [
+     12.57,
+     "$ curl http://app.test/job/30",
+     "#8f8f8f"
+    ],
+    [
+     12.83,
+     "job: started",
+     "#e6e6e6"
+    ],
+    [
+     19.66,
+     "container: running unhealthy",
+     "#f0b040"
+    ],
+    [
+     19.8,
+     "Traefik: last request sent here",
+     "#f0b040"
+    ],
+    [
+     30.89,
+     "Docker: SIGTERM",
+     "#f0b040"
+    ],
+    [
+     42.87,
+     "job: finished",
+     "#6cc26c"
+    ],
+    [
+     45.27,
+     "container: exited unhealthy",
+     "#f0b040"
+    ],
+    [
+     45.52,
+     "container: removed",
+     "#e6e6e6"
+    ]
+   ]
+  }
+ ]
+}
