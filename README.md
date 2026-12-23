@@ -24,7 +24,7 @@ Pick a release tag or commit and copy the file to the server:
 
 ```bash
 curl -fsSLo /usr/local/bin/changeover \
-  https://raw.githubusercontent.com/upwatchly/changeover/v0.2.0/changeover
+  https://raw.githubusercontent.com/upwatchly/changeover/v0.2.1/changeover
 chmod +x /usr/local/bin/changeover
 ```
 

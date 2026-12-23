@@ -19,7 +19,7 @@ import sys
 import tempfile
 import time
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 TAG = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}"
 SECOND = 10**9  # Docker reports durations in nanoseconds.
@@ -277,7 +277,10 @@ class Changeover:
         path = self.directory / "compose.json"
         write_json(path, release["config"])
         return self.docker("compose", "--project-directory", str(self.root), "-p", release["config"]["name"],
-                           "-f", str(path), "--profile", "*", *args)
+                           "-f", str(path), "--profile", "*", *args,
+                           # The rest of the project is not in this file. Compose would call it orphaned and
+                           # advise removing it.
+                           env={"COMPOSE_IGNORE_ORPHANS": "true"})
 
     # Configuration and images
 

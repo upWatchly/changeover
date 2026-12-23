@@ -449,10 +449,15 @@ def registry_brings_back_a_pruned_image(project):
         sh("docker", "rmi", f"{remote}:{version}")
     project.web["image"] = f"{remote}:${{TAG:-1}}"
     project.web["depends_on"] = ["other"]
-    project.services["other"] = {"image": "never-started", "environment": {"PASSWORD": "hunter2"}}
+    project.services["other"] = {"image": "not-started-yet", "environment": {"PASSWORD": "hunter2"}}
     project.write()
     project.tool("deploy", "1")
-    project.tool("deploy", "2")
+    # A service of the same project that no group mentions must be left alone, and not be called an orphan.
+    project.services["other"].update(image=f"{RUN}-app:1")
+    project.write()
+    sh("docker", "compose", "up", "-d", "--no-deps", "other", cwd=project.path)
+    other = project.ids("other")
+    assert "orphan" not in project.tool("deploy", "2") and project.ids("other") == other
     state = json.loads((project.path / ".changeover/state.json").read_text())
     pins = [state["groups"]["app"][key]["images"]["web"]["pin"] for key in ("previous", "current")]
     assert [pin.split("@sha256:")[0] for pin in pins] == [f"{remote}:1", f"{remote}:2"], pins
