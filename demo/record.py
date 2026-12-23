@@ -81,6 +81,7 @@ def perform(project, version):
                 health = now
             path = project.path / "journal"
             lines = path.read_text().splitlines() if path.exists() else []
+            lines = [line for line in lines if line.split()[0] == version]  # Not those of the new container.
             for line in lines[journal:]:
                 old.add(f"job: {line.split()[1]}", GREEN if "finished" in line else TEXT)
             journal = len(lines)
@@ -109,8 +110,10 @@ def perform(project, version):
             time.sleep(9)
             while f"{version} started" not in ((project.path / "journal").read_text()
                                                if (project.path / "journal").exists() else ""):
-                old.add(f"$ curl http://app.test/job/{JOB}", DIM)
-                load.ask(f"/job/{JOB}")
+                # Both containers get requests by now. Ask until the old one has taken a job.
+                asked = time.time()
+                if load.ask(f"/job/{JOB}")[1] == version:
+                    old.add(f"$ curl http://app.test/job/{JOB}", DIM, at=asked)
                 time.sleep(1.5)
         starter = threading.Thread(target=start_job)
         starter.start()
