@@ -1,4 +1,4 @@
-# compose-rollout
+# Changeover
 
 Releases Docker Compose services behind Traefik without downtime, on one server. It starts the new container
 next to the old one, waits until it is healthy, takes the old one out of Traefik and only then stops it.
@@ -21,14 +21,14 @@ Compared with [docker-rollout](https://github.com/wowu/docker-rollout), which in
 Pick a release tag or commit and copy the file to the server:
 
 ```bash
-curl -fsSLo /usr/local/bin/compose-rollout \
-  https://raw.githubusercontent.com/upwatchly/compose-rollout/v0.1.0/compose-rollout
-chmod +x /usr/local/bin/compose-rollout
+curl -fsSLo /usr/local/bin/changeover \
+  https://raw.githubusercontent.com/upwatchly/changeover/v0.1.0/changeover
+chmod +x /usr/local/bin/changeover
 ```
 
 ## Set up
 
-Add an `x-rollout` section to `docker-compose.yml`, or keep it in a second file and pass both with `-f`.
+Add an `x-changeover` section to `docker-compose.yml`, or keep it in a second file and pass both with `-f`.
 
 ```yaml
 services:
@@ -53,7 +53,7 @@ services:
     command: ["npm", "run", "migrate"]
     profiles: [tools]
 
-x-rollout:
+x-changeover:
   groups:
     app:
       version: IMAGE_VERSION      # the variable that holds the image tag
@@ -64,9 +64,9 @@ x-rollout:
 ```
 
 ```bash
-compose-rollout check
-compose-rollout deploy 1.4.2
-compose-rollout status
+changeover check
+changeover deploy 1.4.2
+changeover status
 ```
 
 The first `deploy` takes over containers that already run. It may lose a few requests if the running container
@@ -104,7 +104,7 @@ Use `mode: recreate` for everything else, such as cron schedulers. The old conta
 Write `$$` for a dollar sign that Compose should leave alone. Hooks may run again after a failure, so they have to
 be repeatable.
 
-Several groups in one file have separate versions and histories: `compose-rollout deploy 2.0.0 --group web`.
+Several groups in one file have separate versions and histories: `changeover deploy 2.0.0 --group web`.
 
 ### Skip services whose code has not changed
 
@@ -149,7 +149,7 @@ migrations. If a secret has changed since, deploy the older version instead. Aft
 **Do not run a plain `docker compose up` for these services**: it would replace them with whatever the tag
 variable says at that moment.
 
-The state is in `.rollout` next to the Compose file. It contains the resolved configuration **with its secrets**,
+The state is in `.changeover` next to the Compose file. It contains the resolved configuration **with its secrets**,
 readable only by the user who deploys. Keep it out of git and out of shared backups. `last.log` in it holds the
 output of the last command, which is useful if the SSH session was lost. When a new container fails, the last 30
 lines of its log are printed.

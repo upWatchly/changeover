@@ -20,7 +20,7 @@ import threading
 import time
 import traceback
 
-TOOL = str(Path(__file__).resolve().parent.parent / "compose-rollout")
+TOOL = str(Path(__file__).resolve().parent.parent / "changeover")
 APP = Path(__file__).resolve().parent / "app"
 TRAEFIK = os.environ.get("TRAEFIK_IMAGE", "traefik:v3.6")
 RUN = f"crtest-{os.getpid()}"
@@ -117,7 +117,7 @@ class Project:
             "name": self.name, "services": self.services,
             "networks": {"edge": {"external": True, "name": RUN}},
             # On a busy machine Traefik has taken 3.5 s to notice a change.
-            "x-rollout": {"proxy_delay": 10, "health_timeout": 30, "groups": {"app": self.group}}}))
+            "x-changeover": {"proxy_delay": 10, "health_timeout": 30, "groups": {"app": self.group}}}))
 
     def tool(self, *args, code=0):
         result = sh(sys.executable, TOOL, *args, check=False, cwd=self.path)
@@ -372,7 +372,7 @@ def registry_brings_back_a_pruned_image(project):
     project.write()
     project.tool("deploy", "1")
     project.tool("deploy", "2")
-    state = json.loads((project.path / ".rollout/state.json").read_text())
+    state = json.loads((project.path / ".changeover/state.json").read_text())
     pins = [state["groups"]["app"][key]["images"]["web"]["pin"] for key in ("previous", "current")]
     assert all(pin.startswith(remote + "@sha256:") for pin in pins), pins
     # The tag moves: a rollback must not care.

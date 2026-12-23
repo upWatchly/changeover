@@ -4,20 +4,20 @@ import importlib.util
 from pathlib import Path
 import unittest
 
-PATH = Path(__file__).resolve().parent.parent / "compose-rollout"
-LOADER = importlib.machinery.SourceFileLoader("compose_rollout", str(PATH))
-SPEC = importlib.util.spec_from_loader("compose_rollout", LOADER)
+PATH = Path(__file__).resolve().parent.parent / "changeover"
+LOADER = importlib.machinery.SourceFileLoader("changeover", str(PATH))
+SPEC = importlib.util.spec_from_loader("changeover", LOADER)
 tool = importlib.util.module_from_spec(SPEC)
 LOADER.exec_module(tool)
 
 CONFIG = {"services": {"web": {"image": "app:1"}, "worker": {"image": "app:1"}, "job": {"image": "app:1"}},
-          "x-rollout": {"groups": {"app": {"version": "TAG", "services": ["web"]}}}}
+          "x-changeover": {"groups": {"app": {"version": "TAG", "services": ["web"]}}}}
 
 
 class Settings(unittest.TestCase):
     def read(self, **group):
         config = copy.deepcopy(CONFIG)
-        config["x-rollout"]["groups"]["app"].update(group)
+        config["x-changeover"]["groups"]["app"].update(group)
         return tool.read_settings(config)
 
     def test_defaults(self):
@@ -45,7 +45,7 @@ class Settings(unittest.TestCase):
                 self.read(**group)
 
     def test_missing_section(self):
-        with self.assertRaisesRegex(tool.Failure, "no x-rollout"):
+        with self.assertRaisesRegex(tool.Failure, "no x-changeover"):
             tool.read_settings({"services": {}})
 
 
@@ -62,7 +62,7 @@ class Rules(unittest.TestCase):
                 self.assertEqual((tool.repository(ref), tool.tag_of(ref)), (repository, tag))
 
     def test_what_cannot_run_twice(self):
-        rollout = tool.Rollout(tool.Terminal())
+        rollout = tool.Changeover(tool.Terminal())
         for extra, message in (({"container_name": "x"}, "container_name"), ({"network_mode": "host"}, "network"),
                                ({"ports": [{"target": 80, "published": "80"}]}, "port")):
             config = {"services": {"web": extra}}

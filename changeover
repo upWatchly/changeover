@@ -148,24 +148,24 @@ def read_hooks(where, hooks):
 
 
 def read_settings(config):
-    """The x-rollout section with every default filled in."""
-    section = config.get("x-rollout")
+    """The x-changeover section with every default filled in."""
+    section = config.get("x-changeover")
     if not section:
-        raise Failure("The Compose file has no x-rollout section")
-    reject_unknown("x-rollout", section, {"groups", *DEFAULTS})
+        raise Failure("The Compose file has no x-changeover section")
+    reject_unknown("x-changeover", section, {"groups", *DEFAULTS})
     settings = {key: section.get(key, value) for key, value in DEFAULTS.items()}
     for key in ("proxy_delay", "health_timeout"):
         if type(settings[key]) is not int or settings[key] < 0:
-            raise Failure(f"x-rollout: {key} must be a whole number of seconds")
+            raise Failure(f"x-changeover: {key} must be a whole number of seconds")
     if not re.fullmatch(r"/[A-Za-z0-9_./-]+", str(settings["drain_file"])):
-        raise Failure("x-rollout: drain_file must be an absolute path")
+        raise Failure("x-changeover: drain_file must be an absolute path")
     settings["groups"] = {}
     if not section.get("groups"):
-        raise Failure("x-rollout has no groups")
-    reject_unknown("x-rollout.groups", section["groups"], section["groups"])
+        raise Failure("x-changeover has no groups")
+    reject_unknown("x-changeover.groups", section["groups"], section["groups"])
     owners = {}
     for name, group in section["groups"].items():
-        where = f"x-rollout group {name}"
+        where = f"x-changeover group {name}"
         reject_unknown(where, group, GROUP_KEYS)
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(group.get("version", ""))):
             raise Failure(f"{where}: version must name the variable that holds the image tag")
@@ -197,7 +197,7 @@ def read_settings(config):
     return settings
 
 
-class Rollout:
+class Changeover:
     def __init__(self, terminal, files=(), project=None, env_files=()):
         self.terminal = terminal
         self.say = terminal.say
@@ -205,7 +205,7 @@ class Rollout:
         self.root = Path(self.files[0]).parent if self.files else Path.cwd()
         self.project = project
         self.env_files = [str(Path(name).resolve()) for name in env_files]
-        self.directory = self.root / ".rollout"
+        self.directory = self.root / ".changeover"
         self.state_path = self.directory / "state.json"
         self.pending_path = self.directory / "pending.json"
         self.lock = None
@@ -612,7 +612,7 @@ class Rollout:
 
     def require_idle(self):
         if self.pending_path.exists():
-            raise Failure("The last release was interrupted. Run: compose-rollout recover")
+            raise Failure("The last release was interrupted. Run: changeover recover")
 
     def pick_group(self, name):
         groups = self.settings["groups"]
@@ -647,7 +647,7 @@ class Rollout:
                 self.restore(pending)
             except ERRORS as second:
                 raise Failure(f"{describe(second)}\nCould not restore everything. "
-                              "Fix the cause and run: compose-rollout recover") from second
+                              "Fix the cause and run: changeover recover") from second
             raise Failure("The release was undone") from error
         self.pending_path.unlink()
 
@@ -817,7 +817,7 @@ def describe(error):
 
 
 def parse_arguments(arguments=None):
-    parser = argparse.ArgumentParser(prog="compose-rollout", description=__doc__)
+    parser = argparse.ArgumentParser(prog="changeover", description=__doc__)
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("-f", "--file", action="append", default=[], help="Compose file, may be repeated")
     parser.add_argument("-p", "--project-name", help="Compose project name")
@@ -842,23 +842,23 @@ def parse_arguments(arguments=None):
 def main():
     options = parse_arguments()
     terminal = Terminal()
-    rollout = Rollout(terminal, options.file, options.project_name, options.env_file)
+    changeover = Changeover(terminal, options.file, options.project_name, options.env_file)
     # A lost SSH session must not stop a release half way.
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
     try:
         if options.command in ("status", "check"):
-            getattr(rollout, options.command)()
+            getattr(changeover, options.command)()
             return
         for number in (signal.SIGINT, signal.SIGTERM):
-            signal.signal(number, rollout.interrupt)
-        with rollout.locked():
+            signal.signal(number, changeover.interrupt)
+        with changeover.locked():
             if options.command == "deploy":
-                rollout.deploy(options.tag, options.group, pull=not options.no_pull, everything=options.all,
+                changeover.deploy(options.tag, options.group, pull=not options.no_pull, everything=options.all,
                                recreate=options.recreate)
             elif options.command == "rollback":
-                rollout.rollback(options.group, force=options.force, recreate=options.recreate)
+                changeover.rollback(options.group, force=options.force, recreate=options.recreate)
             else:
-                rollout.recover()
+                changeover.recover()
     except ERRORS as error:
         terminal.say(describe(error), error=True)
         sys.exit(1)
