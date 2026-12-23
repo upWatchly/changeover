@@ -22,7 +22,7 @@ Pick a release tag or commit and copy the file to the server:
 
 ```bash
 curl -fsSLo /usr/local/bin/changeover \
-  https://raw.githubusercontent.com/upwatchly/changeover/v0.1.0/changeover
+  https://raw.githubusercontent.com/upwatchly/changeover/v0.2.0/changeover
 chmod +x /usr/local/bin/changeover
 ```
 
@@ -136,7 +136,7 @@ configuration and restarts the service anyway.
 | `status` | show what runs; exit code 1 if it is not what was released |
 | `check` | validate the configuration |
 
-**Images are pinned.** A tag is resolved once, to a registry digest or, with `--no-pull`, to a local image ID. A
+**Images are pinned.** A tag is resolved once, to a registry digest (`docker ps` shows both) or, with `--no-pull`, to a local image ID. A
 rollback gets the same image even if the tag has moved. A pruned image is pulled again by its digest; one that
 exists only on the host cannot be, so do not prune those.
 
@@ -149,8 +149,8 @@ migrations. If a secret has changed since, deploy the older version instead. Aft
 **Do not run a plain `docker compose up` for these services**: it would replace them with whatever the tag
 variable says at that moment.
 
-The state is in `.changeover` next to the Compose file. It contains the resolved configuration **with its secrets**,
-readable only by the user who deploys. Keep it out of git and out of shared backups. `last.log` in it holds the
+The state is in `.changeover` next to the Compose file. It contains the resolved configuration of the released services
+**with their secrets**, readable only by the user who deploys. Keep it out of git and out of shared backups. `last.log` in it holds the
 output of the last command, which is useful if the SSH session was lost. When a new container fails, the last 30
 lines of its log are printed.
 

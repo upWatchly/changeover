@@ -14,6 +14,10 @@ CONFIG = {"services": {"web": {"image": "app:1"}, "worker": {"image": "app:1"}, 
           "x-changeover": {"groups": {"app": {"version": "TAG", "services": ["web"]}}}}
 
 
+def changeover_services(config, *names):
+    return tool.only(config, names)["services"]
+
+
 class Settings(unittest.TestCase):
     def read(self, **group):
         config = copy.deepcopy(CONFIG)
@@ -71,6 +75,14 @@ class Rules(unittest.TestCase):
                     changeover.check_config(config, {"web": {"mode": "rolling"}})
                 changeover.check_config(config, {"web": {"mode": "recreate"}})
         changeover.check_config({"services": {"web": {"ports": [{"target": 80}]}}}, {"web": {"mode": "rolling"}})
+
+    def test_only_keeps_what_a_release_needs(self):
+        config = {"name": "x", "services": {
+            "web": {"depends_on": {"db": {}}, "network_mode": "service:vpn"}, "vpn": {"volumes_from": ["data:ro"]},
+            "data": {}, "db": {"environment": {"PASSWORD": "secret"}}}}
+        self.assertEqual(changeover_services(config, "web"), {
+            "web": {"network_mode": "service:vpn"}, "vpn": {"volumes_from": ["data:ro"]}, "data": {}})
+        self.assertIn("depends_on", config["services"]["web"])
 
     def test_replicas(self):
         self.assertEqual(tool.replicas({}, 0), 1)

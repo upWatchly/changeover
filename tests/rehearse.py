@@ -369,12 +369,17 @@ def registry_brings_back_a_pruned_image(project):
         sh("docker", "push", f"{remote}:{version}")
         sh("docker", "rmi", f"{remote}:{version}")
     project.web["image"] = f"{remote}:${{TAG:-1}}"
+    project.web["depends_on"] = ["other"]
+    project.services["other"] = {"image": "never-started", "environment": {"PASSWORD": "hunter2"}}
     project.write()
     project.tool("deploy", "1")
     project.tool("deploy", "2")
     state = json.loads((project.path / ".changeover/state.json").read_text())
     pins = [state["groups"]["app"][key]["images"]["web"]["pin"] for key in ("previous", "current")]
-    assert all(pin.startswith(remote + "@sha256:") for pin in pins), pins
+    assert [pin.split("@sha256:")[0] for pin in pins] == [f"{remote}:1", f"{remote}:2"], pins
+    running = sh("docker", "inspect", "--format", "{{.Config.Image}}", *project.ids()).stdout.strip()
+    assert running == pins[1], running
+    assert not any("hunter2" in path.read_text() for path in (project.path / ".changeover").iterdir())
     # The tag moves: a rollback must not care.
     sh("docker", "tag", f"{RUN}-app:3", f"{remote}:1")
     sh("docker", "push", f"{remote}:1")

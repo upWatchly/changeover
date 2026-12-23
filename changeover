@@ -19,7 +19,7 @@ import sys
 import tempfile
 import time
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 TAG = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}"
 SECOND = 10**9  # Docker reports durations in nanoseconds.
@@ -101,6 +101,25 @@ def labels_of(service):
 
 def traefik(labels):
     return {key: value for key, value in labels.items() if key.startswith("traefik.")}
+
+
+def only(config, names):
+    """The configuration of these services and of those they share a namespace with. The rest may hold secrets
+    that a release has no use for. Dependencies go too, as nothing here ever starts them."""
+    config = copy.deepcopy(config)
+    services, wanted, queue = config["services"], {}, list(names)
+    while queue:
+        name = queue.pop()
+        if name in wanted or name not in services:
+            continue
+        service = wanted[name] = services[name]
+        service.pop("depends_on", None)
+        for key in ("network_mode", "pid", "ipc"):
+            if str(service.get(key) or "").startswith("service:"):
+                queue.append(service[key].split(":", 1)[1])
+        queue += [str(link).split(":")[0] for key in ("links", "volumes_from") for link in service.get(key) or []]
+    config["services"] = {name: service for name, service in services.items() if name in wanted}
+    return config
 
 
 def config_hash(service):
@@ -281,10 +300,13 @@ class Changeover:
         return result.stdout.strip() if result.returncode == 0 else None
 
     def registry_ref(self, image, ref):
-        """The name@digest under which a registry knows the image, if it came from one."""
+        """The name:tag@digest under which a registry knows the image, if it came from one."""
         result = self.docker("image", "inspect", "--format", "{{json .RepoDigests}}", image, capture=True)
-        return next((digest for digest in json.loads(result.stdout) or []
-                     if repository(digest) == repository(ref)), None)
+        found = next((digest for digest in json.loads(result.stdout) or []
+                      if repository(digest) == repository(ref)), None)
+        # Docker goes by the digest. The tag is there for people and scripts that look at the container.
+        tag = tag_of(ref)
+        return found.replace("@", f":{tag}@") if found and tag else found
 
     def same_code(self, image, other, label):
         """Whether two images hold the same code for a service: they are one image, or their build says so."""
@@ -318,7 +340,8 @@ class Changeover:
 
     def build_release(self, group, version, config, images):
         settings = self.settings["groups"][group]
-        config = copy.deepcopy(config)
+        hooks = [hook["service"] for hook in settings["before_deploy"] + settings["after_deploy"]]
+        config = only(config, [*settings["services"], *hooks])
         for name, image in images.items():
             service = config["services"][name]
             service["image"] = image["pin"]
