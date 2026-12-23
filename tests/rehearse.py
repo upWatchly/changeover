@@ -318,9 +318,12 @@ def hooks(project):
         after_deploy=[{"service": "job", "command": "sh -c 'echo after $$APP_VERSION >> /w/journal; "
                                                     "test ! -e /w/fail'"}])
     project.write()
-    project.deploy("1")
+    # Both the container (root) and the host write to it.
     journal = project.path / "journal"
-    journal.unlink()
+    journal.touch()
+    journal.chmod(0o666)
+    project.deploy("1")
+    journal.write_text("")
     (project.path / "fail").touch()
     with Load(project.host) as load:
         assert "after_deploy step failed" in project.deploy("2", code=1)
