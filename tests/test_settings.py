@@ -23,7 +23,7 @@ class Settings(unittest.TestCase):
     def test_defaults(self):
         settings = self.read()
         self.assertEqual((settings["proxy_delay"], settings["drain_file"]), (30, "/tmp/draining"))
-        self.assertEqual(settings["groups"]["app"]["services"], {"web": {"mode": "rolling", "before_start": ""}})
+        self.assertEqual(settings["groups"]["app"]["services"], {"web": {"mode": "rolling", "before_start": "", "fingerprint": None}})
 
     def test_hooks_and_dollars(self):
         group = self.read(before_deploy=["job", {"service": "job", "command": "sh -c 'echo $$HOME'"}])["groups"]["app"]
@@ -36,6 +36,7 @@ class Settings(unittest.TestCase):
                 ({"services": ["web", "web"]}, "listed twice"),
                 ({"services": [{"name": "web", "mode": "fast"}]}, "mode must be"),
                 ({"services": [{"name": "web", "moed": "recreate"}]}, "unknown moed"),
+                ({"services": [{"name": "web", "fingerprint": "a b"}]}, "name of an image label"),
                 ({"services": []}, "must be a list"),
                 ({"version": "${TAG}"}, "version must name"),
                 ({"after_deploy": [{"command": "x"}]}, "needs a service"),

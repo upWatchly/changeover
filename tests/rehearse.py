@@ -24,7 +24,7 @@ TOOL = str(Path(__file__).resolve().parent.parent / "compose-rollout")
 APP = Path(__file__).resolve().parent / "app"
 TRAEFIK = os.environ.get("TRAEFIK_IMAGE", "traefik:v3.6")
 RUN = f"crtest-{os.getpid()}"
-IMAGES = {"1": "fine", "2": "fine", "3": "fine", "broken": "broken", "dying": "dying"}
+IMAGES = {"1": "fine", "1-rebuilt": "fine", "2": "fine", "3": "fine", "broken": "broken", "dying": "dying"}
 SCENARIOS = {}
 PORTS = {}
 
@@ -161,6 +161,29 @@ def release_and_rollback(project):
     load.expect_none_lost()
     assert load.seen == ["1", "2"] and load.ask() == (200, "1"), load.seen
     assert len(project.ids()) == 1
+
+
+@scenario
+def same_code_in_a_new_image(project):
+    project.group["services"] = [{"name": "web", "fingerprint": "crtest.code"}]
+    project.write()
+    project.deploy("1")
+    first = project.ids()
+    assert "nothing" in project.deploy("1-rebuilt") and project.ids() == first
+    assert "app: 1-rebuilt" in project.tool("status")
+    project.deploy("2")
+    assert project.ids() != first
+    project.tool("rollback")
+    # The previous release is the rebuilt image, although it never had to start before.
+    with Load(project.host) as load:
+        rebuilt = project.ids()
+        assert "nothing" in project.deploy("1") and project.ids() == rebuilt
+        project.group["services"][0]["fingerprint"] = "crtest.missing"
+        project.write()
+        assert load.ask() == (200, "1-rebuilt")
+        project.deploy("1")
+        assert project.ids() != rebuilt, "images without the label count as different"
+    load.expect_none_lost()
 
 
 @scenario
@@ -410,7 +433,7 @@ def main():
     try:
         for version, behaviour in IMAGES.items():
             sh("docker", "build", "-q", "-t", f"{RUN}-app:{version}", "--build-arg", f"APP_VERSION={version}",
-               "--build-arg", f"BEHAVIOUR={behaviour}", str(APP))
+               "--build-arg", f"BEHAVIOUR={behaviour}", "--label", f"crtest.code={version.split('-')[0]}", str(APP))
         sh("docker", "network", "create", RUN)
         sh("docker", "run", "-d", "--name", edge, "--network", RUN, "-p", "127.0.0.1::80",
            "-v", "/var/run/docker.sock:/var/run/docker.sock:ro", TRAEFIK, "--entrypoints.web.address=:80",

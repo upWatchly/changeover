@@ -12,7 +12,7 @@ Compared with [docker-rollout](https://github.com/wowu/docker-rollout), which in
 - waits until the old container has really left Traefik, instead of a fixed pause;
 - puts the old container back if the new one dies during the switch;
 - releases several services in order, as one step: all of them or none;
-- skips services whose image and configuration have not changed;
+- skips services whose code and configuration have not changed;
 - can `rollback` to the exact previous images, and `recover` after a crash;
 - survives a lost SSH session and refuses to run twice at once.
 
@@ -96,7 +96,7 @@ Use `mode: recreate` for everything else, such as cron schedulers. The old conta
 | Group key | Meaning |
 |---|---|
 | `version` | name of the variable with the image tag |
-| `services` | names, or `{ name, mode, before_start }`; `mode` is `rolling` (default) or `recreate` |
+| `services` | names, or `{ name, mode, before_start, fingerprint }`; `mode` is `rolling` (default) or `recreate` |
 | `before_deploy` | service names or `{ service, command }`, run once before anything is replaced |
 | `after_deploy` | the same, run once everything is replaced |
 
@@ -105,6 +105,26 @@ Write `$$` for a dollar sign that Compose should leave alone. Hooks may run agai
 be repeatable.
 
 Several groups in one file have separate versions and histories: `compose-rollout deploy 2.0.0 --group web`.
+
+### Skip services whose code has not changed
+
+A service is left alone if its image, its configuration and its containers are as they should be. But many builds
+write the version into every image, so each release has new images even where the code is the same. If your build
+can tell, let it put a hash of what the service really runs into an image label, and name that label:
+
+```yaml
+services:
+  - { name: worker, mode: recreate, fingerprint: com.example.code.worker }
+```
+
+```bash
+docker build --label com.example.code.worker="$(./hash-of-worker-code)" ...
+```
+
+A service with the same hash in both images is not restarted. It keeps running the older image, so it also keeps
+reporting the older version. The hash has to cover everything that matters: code, dependencies and the base image.
+Without the label, images are compared by ID. A version passed through `environment` counts as a changed
+configuration and restarts the service anyway.
 
 ## Commands
 

@@ -25,7 +25,7 @@ TAG = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}"
 SECOND = 10**9  # Docker reports durations in nanoseconds.
 DEFAULTS = {"proxy_delay": 30, "health_timeout": 180, "drain_file": "/tmp/draining"}
 GROUP_KEYS = {"version", "services", "before_deploy", "after_deploy"}
-SERVICE_KEYS = {"name", "mode", "before_start"}
+SERVICE_KEYS = {"name", "mode", "before_start", "fingerprint"}
 HOOK_KEYS = {"service", "command"}
 
 
@@ -182,8 +182,11 @@ def read_settings(config):
                 raise Failure(f"{service} is listed twice, in {owners[service]} and {name}")
             if entry.get("mode", "rolling") not in ("rolling", "recreate"):
                 raise Failure(f"{service}: mode must be rolling or recreate")
+            fingerprint = entry.get("fingerprint")
+            if fingerprint is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", str(fingerprint)):
+                raise Failure(f"{service}: fingerprint must be the name of an image label")
             owners[service] = name
-            services[service] = {"mode": entry.get("mode", "rolling"),
+            services[service] = {"mode": entry.get("mode", "rolling"), "fingerprint": fingerprint,
                                  "before_start": str(entry.get("before_start") or "").replace("$$", "$")}
         hooks = {key: read_hooks(f"{where}: {key}", group.get(key) or [])
                  for key in ("before_deploy", "after_deploy")}
@@ -282,6 +285,17 @@ class Rollout:
         result = self.docker("image", "inspect", "--format", "{{json .RepoDigests}}", image, capture=True)
         return next((digest for digest in json.loads(result.stdout) or []
                      if repository(digest) == repository(ref)), None)
+
+    def same_code(self, image, other, label):
+        """Whether two images hold the same code for a service: they are one image, or their build says so."""
+        if image == other or not label:
+            return image == other
+        values = []
+        for each in (image, other):
+            result = self.docker("image", "inspect", "--format", "{{json .Config.Labels}}", each,
+                                 capture=True, check=False, quiet=True)
+            values.append((json.loads(result.stdout) or {}).get(label) if result.returncode == 0 else None)
+        return bool(values[0]) and values[0] == values[1]
 
     def pin(self, ref, *, pull):
         """Tie a tag to the image it means right now."""
@@ -497,13 +511,16 @@ class Rollout:
         return all(found["labels"] == wanted for found in self.containers(name) if found["running"])
 
     def stale(self, release, current, name):
-        """Whether a service is anything but the right number of healthy containers of this image and setup."""
+        """Whether a service is anything but the right number of healthy containers of this code and setup."""
         service = release["config"]["services"][name]
         found = self.containers(name)
         return not (current and name in current["images"]
                     and config_hash(service) == config_hash(current["config"]["services"][name])
                     and len(found) == replicas(service, len(found))
-                    and all(self.serving(each) and each["id"] == release["images"][name]["id"] for each in found))
+                    and all(self.serving(each) and self.runs_release(each, release, name) for each in found))
+
+    def runs_release(self, found, release, name):
+        return self.same_code(found["id"], release["images"][name]["id"], release["services"][name]["fingerprint"])
 
     def recreate(self, release, name):
         count = replicas(release["config"]["services"][name], len(self.containers(name)))
@@ -746,8 +763,8 @@ class Rollout:
                 notes = [each["health"] or "running" if each["running"] else "stopped" for each in found]
                 fine = bool(found) and all(map(self.serving, found))
                 if current and name in current["images"] and any(
-                        each["id"] != current["images"][name]["id"] for each in found):
-                    notes.append("not the released image")
+                        not self.runs_release(each, current, name) for each in found):
+                    notes.append("not the released code")
                     fine = False
                 healthy = healthy and fine
                 self.say(f"  {name}: {', '.join(notes) or 'no container'}")
