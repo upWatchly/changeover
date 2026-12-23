@@ -22,7 +22,7 @@ Pick a release tag or commit and copy the file to the server:
 
 ```bash
 curl -fsSLo /usr/local/bin/compose-rollout \
-  https://raw.githubusercontent.com/pavel-luhin/compose-rollout/v0.1.0/compose-rollout
+  https://raw.githubusercontent.com/upwatchly/compose-rollout/v0.1.0/compose-rollout
 chmod +x /usr/local/bin/compose-rollout
 ```
 
